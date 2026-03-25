@@ -320,11 +320,13 @@ success, or nil on failuare."
   `(progn
      ;; assert that the window and the buffer live
      (cond ((null phi-search--target)
-            (error "phi-search: unexpected error (phi-search--target is nil)"))
+            (message "phi-search: unexpected error (phi-search--target is nil), bailing")
+            (abort-recursive-edit))
            ((not (window-live-p (car phi-search--target)))
             (error "phi-search: target window is deleted"))
            ((not (buffer-live-p (cdr phi-search--target)))
-            (error "phi-search: target buffer is killed")))
+            (message "phi-search: target buffer is killed, bailing")
+            (abort-recursive-edit)))
      ;; visit the window, with variables from the prompt buffer
      (let ((target phi-search--target)
            (query (phi-search--generate-query (minibuffer-contents))))
@@ -500,6 +502,35 @@ Otherwise yank a word from target buffer and expand query."
                "Disabled phi-search-case-sensitive.")))
   (phi-search--update))
 
+(defun phi-search--check-and-abort-if-dead ()
+  "Abort phi-search if the target window or buffer no longer exists."
+  (when (and phi-search--active
+             phi-search--target)
+    (let ((wnd (car phi-search--target))
+          (buf (cdr phi-search--target)))
+
+      ;; Check if the current buffer being killed is our target
+      (when (eq (current-buffer) buf)
+        ;; Remove ourselves from the hook FIRST
+        (remove-hook 'kill-buffer-hook #'phi-search--check-and-abort-if-dead t)
+
+        ;; Safety: Clear the completion function
+        (setq phi-search--before-complete-function nil)
+
+        ;; Clean up in the target buffer
+        (when phi-search--overlays
+          (mapc 'delete-overlay phi-search--overlays)
+          (setq phi-search--overlays nil))
+
+        (when phi-search-use-modeline
+          (setq mode-line-format phi-search--saved-mode-line-format))
+
+        (setq phi-search--active nil
+              phi-search--last-executed nil
+              phi-search--target nil))))
+
+  nil)
+
 ;; + start/end phi-search
 
 (defun phi-search--initialize (modeline-fmt keybinds filter-fn update-fn
@@ -527,6 +558,8 @@ Otherwise yank a word from target buffer and expand query."
             phi-search--convert-query-function   conv-fn
             phi-search--before-complete-function complete-fn
             phi-search--case-sensitive           phi-search-case-sensitive)
+      ;; Add cleanup hook to the target buffer to handle premature killing
+      (add-hook 'kill-buffer-hook #'phi-search--check-and-abort-if-dead nil t)
       (minibuffer-with-setup-hook
           (lambda ()
             ;; *FIXME* does wrong when a timer modifies the minibuffer
